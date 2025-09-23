@@ -22,4 +22,18 @@ pub fn build(b: *std.Build) void {
     });
 
     mb.install_firmware(firmware, .{ .format = .elf });
+    const outfile = b.addInstallFile(firmware.get_emitted_elf(), "firmware/flash.elf");
+    outfile.step.dependOn(&firmware.artifact.step);
+
+    const flash = b.addSystemCommand(&.{
+        "STM32_Programmer_CLI",
+        "--connect", "port=SWD",
+        "--download",
+    });
+    flash.step.dependOn(&firmware.artifact.step);
+    flash.step.dependOn(&outfile.step);
+    
+    flash.addArg(b.getInstallPath(outfile.dir, outfile.dest_rel_path));
+
+    b.step("flash", "Build + flash via ST-LINK").dependOn(&flash.step);
 }
