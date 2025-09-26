@@ -2,7 +2,7 @@ const mmio = @import("microzig").mmio;
 const types = @import("../../types.zig");
 
 /// General-purpose I/Os
-pub const GPIOA = extern struct {
+pub const GPIO = extern struct {
     /// GPIO port mode register
     /// offset: 0x00
     MODER: mmio.Mmio(packed struct(u32) {

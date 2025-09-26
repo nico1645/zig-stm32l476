@@ -418,21 +418,21 @@ pub const peripherals = struct {
     /// Touch sensing controller
     pub const TSC: *volatile types.peripherals.TSC = @ptrFromInt(0x40024000);
     /// General-purpose I/Os
-    pub const GPIOA: *volatile types.peripherals.GPIOA = @ptrFromInt(0x48000000);
+    pub const GPIOA: *volatile types.peripherals.GPIO = @ptrFromInt(0x48000000);
     /// General-purpose I/Os
-    pub const GPIOB: *volatile types.peripherals.GPIOB = @ptrFromInt(0x48000400);
+    pub const GPIOB: *volatile types.peripherals.GPIO = @ptrFromInt(0x48000400);
     /// General-purpose I/Os
-    pub const GPIOC: *volatile types.peripherals.GPIOC = @ptrFromInt(0x48000800);
+    pub const GPIOC: *volatile types.peripherals.GPIO = @ptrFromInt(0x48000800);
     /// General-purpose I/Os
-    pub const GPIOD: *volatile types.peripherals.GPIOC = @ptrFromInt(0x48000c00);
+    pub const GPIOD: *volatile types.peripherals.GPIO = @ptrFromInt(0x48000c00);
     /// General-purpose I/Os
-    pub const GPIOE: *volatile types.peripherals.GPIOC = @ptrFromInt(0x48001000);
+    pub const GPIOE: *volatile types.peripherals.GPIO = @ptrFromInt(0x48001000);
     /// General-purpose I/Os
-    pub const GPIOF: *volatile types.peripherals.GPIOC = @ptrFromInt(0x48001400);
+    pub const GPIOF: *volatile types.peripherals.GPIO = @ptrFromInt(0x48001400);
     /// General-purpose I/Os
-    pub const GPIOG: *volatile types.peripherals.GPIOC = @ptrFromInt(0x48001800);
+    pub const GPIOG: *volatile types.peripherals.GPIO = @ptrFromInt(0x48001800);
     /// General-purpose I/Os
-    pub const GPIOH: *volatile types.peripherals.GPIOC = @ptrFromInt(0x48001c00);
+    pub const GPIOH: *volatile types.peripherals.GPIO = @ptrFromInt(0x48001c00);
     /// USB on the go full speed
     pub const OTG_FS_GLOBAL: *volatile types.peripherals.OTG_FS_GLOBAL = @ptrFromInt(0x50000000);
     /// USB on the go full speed
