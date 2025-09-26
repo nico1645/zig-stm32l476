@@ -137,6 +137,6 @@ pub const Pin = struct {
     pub inline fn toggle(self: Pin) void {
         const r = self.regs();
         const is_set = (r.ODR.raw & self.mask()) != 0;
-        self.write(@intFromBool(is_set));
+        self.write(@intFromBool(!is_set));
     }
 };
