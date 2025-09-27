@@ -3,10 +3,7 @@ const assert = std.debug.assert;
 const comptimePrint = std.fmt.comptimePrint;
 const StructField = std.builtin.Type.StructField;
 
-const microzig = @import("microzig");
-
-const RCC = microzig.chip.peripherals.RCC;
-
+const rcc = @import("rcc.zig");
 const gpio = @import("gpio.zig");
 
 pub const Pin = enum {
@@ -48,7 +45,12 @@ pub const Pin = enum {
 pub fn GPIO(comptime port: u3, comptime num: u4, comptime mode: gpio.Mode) type {
     return switch (mode) {
         .input => struct {
-            pub const pin = gpio.Pin.get_pin(@enumFromInt(port), num);
+            const pin = gpio.Pin.get_pin(@enumFromInt(port), num);
+
+            pub inline fn raw_pin(self: @This()) gpio.Pin {
+                _ = self;
+                return pin;
+            }
 
             pub inline fn read(self: @This()) u1 {
                 _ = self;
@@ -56,7 +58,12 @@ pub fn GPIO(comptime port: u3, comptime num: u4, comptime mode: gpio.Mode) type 
             }
         },
         .output => struct {
-            pub const pin = gpio.Pin.get_pin(@enumFromInt(port), num);
+            const pin = gpio.Pin.get_pin(@enumFromInt(port), num);
+
+            pub inline fn raw_pin(self: @This()) gpio.Pin {
+                _ = self;
+                return pin;
+            }
 
             pub inline fn write(self: @This(), value: u1) void {
                 _ = self;
@@ -69,7 +76,12 @@ pub fn GPIO(comptime port: u3, comptime num: u4, comptime mode: gpio.Mode) type 
             }
         },
         .alternate => struct {
-            pub const pin = gpio.Pin.get_pin(@enumFromInt(port), num);
+            const pin = gpio.Pin.get_pin(@enumFromInt(port), num);
+
+            pub inline fn raw_pin(self: @This()) gpio.Pin {
+                _ = self;
+                return pin;
+            }
 
             pub inline fn write(self: @This(), value: u1) void {
                 _ = self;
@@ -83,6 +95,11 @@ pub fn GPIO(comptime port: u3, comptime num: u4, comptime mode: gpio.Mode) type 
         },
         .analog => struct {
             pub const pin = gpio.Pin.get_pin(@enumFromInt(port), num);
+
+            pub inline fn raw_pin(self: @This()) gpio.Pin {
+                _ = self;
+                return pin;
+            }
 
             pub inline fn write(self: @This(), value: u1) void {
                 _ = self;
@@ -214,7 +231,17 @@ pub const GlobalConfiguration = struct {
                 const used_gpios = comptime input_gpios | output_gpios | alternate_gpios | analog_gpios;
 
                 if (used_gpios != 0) {
-                    // TODO enable the clock for that gpio
+                    switch (port_field.name[4]) {
+                        'A' => rcc.enable_clock(.GPIOA),
+                        'B' => rcc.enable_clock(.GPIOB),
+                        'C' => rcc.enable_clock(.GPIOC),
+                        'D' => rcc.enable_clock(.GPIOD),
+                        'E' => rcc.enable_clock(.GPIOE),
+                        'F' => rcc.enable_clock(.GPIOF),
+                        'G' => rcc.enable_clock(.GPIOG),
+                        'H' => rcc.enable_clock(.GPIOH),
+                        else => @panic("Passed invalid Port"),
+                    }
                 }
 
                 inline for (@typeInfo(Port.Configuration).@"struct".fields) |field| {
@@ -225,14 +252,14 @@ pub const GlobalConfiguration = struct {
                     }
                 }
 
-                if (input_gpios != 0) {
+                if ((input_gpios != 0) or (alternate_gpios != 0)) {
                     inline for (@typeInfo(Port.Configuration).@"struct".fields) |field|
                         if (@field(port_config, field.name)) |pin_config| {
                             const port = @intFromEnum(@field(Port, port_field.name));
                             var pin = gpio.Pin.get_pin(@enumFromInt(port), @intFromEnum(@field(Pin, field.name)));
                             const pull = pin_config.pull orelse continue;
-                            if (comptime pin_config.get_mode() != .input)
-                                @compileError("Only input pins can have pull up/down enabled");
+                            if (comptime pin_config.get_mode() == .output)
+                                @compileError("Output pins cannot have pull up/down enabled");
 
                             pin.set_pull(pull);
                         };
