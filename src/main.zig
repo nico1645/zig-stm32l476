@@ -7,16 +7,11 @@ const power = @import("hal/power.zig");
 const gpio = @import("hal/gpio.zig");
 const pins = @import("hal/pins.zig");
 const spi = @import("hal/spi.zig");
+const adc_p = @import("hal/adc.zig");
 const snake = @import("snake.zig");
 const led_matrix = @import("led_matrix.zig");
 const umm = @import("umm_allocator.zig");
-
-fn busy_wait(cycles: usize) void {
-    var i: usize = 0;
-    while (i < cycles) : (i += 1) {
-        asm volatile("nop");
-    }
-}
+const timer = @import("hal/timer.zig");
 
 const GameMode = enum {
     snake, poti
@@ -28,6 +23,7 @@ var spi2: ?spi.SPI = null;
 var matrix: led_matrix.Led_Matrix = undefined;
 var latch: gpio.Pin = undefined;
 var game_mode: GameMode = .snake;
+const adc_s = adc_p.ADC.init();
 
 var buf_r: [64]u8 = undefined;
 var buf_w: [0]u8 = undefined;
@@ -57,7 +53,7 @@ fn wait_and_poll_buttons(pin: anytype, ticks: usize) void {
             }
         }
 
-        busy_wait(1000);
+        timer.sleep_micros_busy(100);
     }
 }
 
@@ -65,9 +61,9 @@ fn draw(data: *const [3]u8) void {
     if (spi2) |*s| {
         s.writer().writeAll(data) catch @panic("draw failed");
     }
-    busy_wait(200);
+    timer.sleep_micros_busy(5);
     latch.write(1);
-    busy_wait(1000);
+    timer.sleep_micros_busy(100);
     latch.write(0);
 }
 
@@ -83,7 +79,7 @@ fn snake_loop(pin: anytype) void {
     snake.init();
     std.log.info("Starting snake game", .{});
     outer: while (snake.alive) {
-        wait_and_poll_buttons(pin, 300);
+        wait_and_poll_buttons(pin, 3000);
         if (switch_game_mode(.snake)) {
             std.log.info("Switching game mode...", .{});
             break;
@@ -98,7 +94,7 @@ fn snake_loop(pin: anytype) void {
                     }
                     matrix.toggle(.green);
                     matrix.draw();
-                    wait_and_poll_buttons(pin, 80);
+                    wait_and_poll_buttons(pin, 1000);
                 }
             } else {
                 std.log.info("Game lost", .{});
@@ -109,7 +105,7 @@ fn snake_loop(pin: anytype) void {
                     }
                     matrix.toggle(.red);
                     matrix.draw();
-                    wait_and_poll_buttons(pin, 80);
+                    wait_and_poll_buttons(pin, 1000);
                 }
             }
         }
@@ -126,75 +122,6 @@ fn snake_loop(pin: anytype) void {
     }
 }
 
-fn adc_init_ch9() void {
-    // 1) Clocks
-    regs.RCC.AHB2ENR.modify(.{ .ADCEN = 1 });
-    // Kernel clock: MSI (safe on L4); you can also use 0b10 (SYSCLK)
-    regs.RCC.CCIPR.modify(.{ .ADCSEL = 0b11 });
-
-    const adc = regs.ADC1;
-
-    // 2) Exit deep power-down + regulator on
-    adc.CR.modify(.{ .DEEPPWD = 0 });
-    adc.CR.modify(.{ .ADVREGEN = 1 });
-    busy_wait(30000); // >=20us
-
-    // 3) Ensure disabled
-    if (adc.CR.read().ADEN == 1) {
-        adc.CR.modify(.{ .ADDIS = 1 });
-        while (adc.CR.read().ADEN == 1) {}
-    }
-
-    // 4) Clear all flags
-    adc.ISR.raw = 0xFFFF_FFFF;
-
-    // 5) Common control: asynchronous clock + prescaler DIV6 (HAL: ADC_CLOCK_ASYNC_DIV6)
-    regs.ADC_Common.CCR.modify(.{
-        .CKMODE = 0b00,           // async mode
-        .PRESC = 0b0011,  // divide async kernel clock by 6
-    });
-
-    // 6) Calibrate (single-ended) while disabled
-    adc.CR.modify(.{ .ADCALDIF = 0 });
-    adc.CR.modify(.{ .ADCAL = 1 });
-    while (adc.CR.read().ADCAL == 1) {}
-    busy_wait(300); // >= 4 ADC cycles
-
-    // 7) Configure the regular sequence: 1 conversion, SQ1=chan
-    adc.SQR1.modify(.{ .L = 0, .SQ1 = 9 });
-
-    // 8) Sampling time (HAL uses 640.5 cycles => 0b111)
-    adc.SMPR1.modify(.{ .SMP9 = 0b111 });
-
-    // 9) CFGR per HAL
-    adc.CFGR.modify(.{
-        .RES = 0b00,     // 12-bit
-        .ALIGN = 0,      // right
-        .CONT = 1,       // continuous
-        .EXTEN = 0,      // software trigger
-        .OVRMOD = 1,     // overwrite (like HAL ADC_OVR_DATA_OVERWRITTEN)
-        .DMAEN = 0,
-        .DMACFG = 0,
-    });
-
-    // 10) Clear ADRDY then enable
-    adc.ISR.modify(.{ .ADRDY = 1 });
-    adc.CR.modify(.{ .ADEN = 1 });
-
-    // 11) Wait ready
-    while (adc.ISR.read().ADRDY == 0) {}
-
-    // 12) Start continuous conversions
-    adc.CR.modify(.{ .ADSTART = 1 });
-}
-
-fn adc_read_poti() u16 {
-    const adc = regs.ADC1;
-
-    while (adc.ISR.read().EOC == 0) {}
-    return @intCast(adc.DR.raw & 0x0FFF);
-}
-
 fn scale_to_leds(val: u16) usize {
     const extended: u32 = val;
     const numerator: u32 = extended * 12 + 2048;
@@ -206,11 +133,11 @@ fn scale_to_leds(val: u16) usize {
 fn poti_loop(pin: anytype) void {
     std.log.info("Starting poti...", .{});
     while (true) {
-        wait_and_poll_buttons(pin, 100);
+        wait_and_poll_buttons(pin, 800);
         if (switch_game_mode(.poti)) {
             break;
         }
-        const val = adc_read_poti();
+        const val = adc_s.read_single_channel(9) catch @panic("error reading adc");
         const number_of_leds = scale_to_leds(val);
         
         matrix.clear();
@@ -232,7 +159,6 @@ pub fn main() !void {
     rcc.enable_clock(.USART2);
     rcc.enable_clock(.SPI2);
     rcc.enable_clock(.ADC);
-
 
     const pin = pins.GlobalConfiguration.apply(.{
         .GPIOA = .{ 
@@ -269,6 +195,8 @@ pub fn main() !void {
     var uart_s = uart.Uart.init(&buf_w, &buf_r, 4_000_000, 115200);
     uart.init_logger(uart_s.writer());
 
+    timer.tim2_init();
+
     var umm_alloc = umm.UmmAllocator(.{.debug_logging = true, .block_body_size = 32}).init(heap_buf) catch @panic("unable to init");
     defer umm_alloc.deinit();
     const allocator: std.mem.Allocator = umm_alloc.allocator();
@@ -279,14 +207,15 @@ pub fn main() !void {
 
     matrix = led_matrix.Led_Matrix.init(&draw);
 
-    adc_init_ch9();
+    adc_s.enable(.{});
+    adc_s.set_channel_sample_rate(9, .rate_7);
 
     while (true) {
         switch (game_mode) {
             .snake => snake_loop(pin),
             .poti => poti_loop(pin)
         }
-        busy_wait(500_000);
+        timer.sleep_millis_busy(100);
     }
 
 }
