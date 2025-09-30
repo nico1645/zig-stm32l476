@@ -71,11 +71,22 @@ pub const Pin = struct {
     // --- Configuration ---
     pub fn set_mode(self: Pin, mode: Mode) void {
         const r = self.regs();
-        const shift: u5 = @as(u5, @intCast(self.n)) * 2;
+        const pin_num: u5 = @as(u5, @intCast(self.n));
+        const moder_shift: u5 = pin_num * 2;
         var val = r.MODER.raw;
-        val &= ~(@as(u32, 0b11) << shift);
-        val |= (@as(u32, @intFromEnum(mode)) << shift);
+        val &= ~(@as(u32, 0b11) << moder_shift);
+        val |= (@as(u32, @intFromEnum(mode)) << moder_shift);
         r.MODER.raw = val;
+
+        // Set the ASCR Analog Switch Control Reg 
+        // must be set in order to work with ADC,...
+        if (mode == .analog) {
+            // Close analog switch for this pin so ADC sees pad voltage
+            r.ASCR.raw |= (@as(u32, 1) << pin_num);
+        } else {
+            // open switch again
+            r.ASCR.raw &= ~(@as(u32, 1) << pin_num);
+        }
     }
 
     pub fn set_output_type(self: Pin, ot: OutputType) void {

@@ -3,8 +3,9 @@ const microzig = @import("microzig");
 
 const regs = microzig.chip.peripherals;
 
-pub const UartWriter = struct {
-    interface: std.io.Writer,
+pub const Uart = struct {
+    writer_interface: std.io.Writer,
+    reader_interface: std.Io.Reader,
 
     uart: *volatile microzig.chip.types.peripherals.USART2,
 
@@ -12,12 +13,18 @@ pub const UartWriter = struct {
 
     baud: u32,
 
-    pub fn init(buf: []u8, clock_hz: u32, baud: u32) UartWriter {
-        var self = UartWriter{
-            .interface = .{
-                .vtable = &vtable,
-                .buffer = buf,
+    pub fn init(write_buf: []u8, read_buf: []u8, clock_hz: u32, baud: u32) Uart {
+        var self = Uart{
+            .writer_interface = .{
+                .vtable = &writer_vtable,
+                .buffer = write_buf,
                 .end = 0,
+            },
+            .reader_interface = .{
+                .vtable = &reader_vtable,
+                .buffer = read_buf,
+                .end = 0,
+                .seek = 0,
             },
             .uart = regs.USART2,
             .clock_hz = clock_hz,
@@ -27,16 +34,21 @@ pub const UartWriter = struct {
         return self;
     }
 
-    pub fn writer(self: *UartWriter) *std.io.Writer {
-        return &self.interface;
+    pub fn writer(self: *@This()) *std.io.Writer {
+        return &self.writer_interface;
     }
 
-    fn setup_hw(self: *UartWriter) void {
+    pub fn reader(self: *@This()) *std.io.Reader {
+        return &self.reader_interface;
+    }
+
+    fn setup_hw(self: *@This()) void {
         // Configure PA2=TX, PA3=RX as AF7
         regs.GPIOA.MODER.modify(.{ .MODER2 = 0b10, .MODER3 = 0b10 });
         regs.GPIOA.AFRL.modify(.{ .AFRL2 = 7, .AFRL3 = 7 });
 
         // Set BRR for baud = fck / baud
+        std.debug.assert(self.baud != 0);
         const brr_val: u32 = @divTrunc(self.clock_hz, self.baud);
         self.uart.BRR.write_raw(brr_val);
 
@@ -44,15 +56,30 @@ pub const UartWriter = struct {
         self.uart.CR1.modify(.{ .UE = 1, .TE = 1, .RE = 1 });
     }
 
-    fn write_byte(self: *UartWriter, b: u8) void {
+    fn write_byte(self: *@This(), b: u8) void {
         // Wait until TXE flag
         while (self.uart.ISR.read().TXE == 0) {}
         self.uart.TDR.write_raw(b);
     }
 
-    /// std.io.Writer.VTable.drain implementation
-    fn drainFn(w: *std.io.Writer, data: []const []const u8, splat: usize) !usize {
-        const self: *UartWriter = @fieldParentPtr("interface", w);
+    fn read_byte(self: *@This()) u8 {
+        while (self.uart.ISR.read().RXNE == 0) {}
+        return @intCast(self.uart.RDR.read().RDR & 0xFF);
+    }
+
+    fn streamFn(r: *std.Io.Reader, w: *std.Io.Writer, limit: std.Io.Limit) std.Io.Reader.StreamError!usize {
+        if (limit == .nothing) {
+            return 0;
+        }
+        const self: *Uart = @fieldParentPtr("reader_interface", r);
+
+        const b = read_byte(self);
+        try w.writeByte(b);
+        return 1;
+    }
+
+    fn drainFn(w: *std.Io.Writer, data: []const []const u8, splat: usize) !usize {
+        const self: *Uart = @fieldParentPtr("writer_interface", w);
         // splat the number of times to print the last byte might be 0
         _ = splat;
 
@@ -60,9 +87,8 @@ pub const UartWriter = struct {
 
         for (w.buffered()) |b| {
             self.write_byte(b);
-            written += 1;
         }
-        _ = w.consumeAll();
+        written += w.consumeAll();
 
         for (data) |chunk| {
             for (chunk) |b| {
@@ -74,9 +100,12 @@ pub const UartWriter = struct {
         return written;
     }
 
-    const vtable = std.io.Writer.VTable{
+    const writer_vtable = std.io.Writer.VTable{
         .drain = drainFn,
-        // flush, rebase, sendFile = defaults
+    };
+
+    const reader_vtable = std.io.Reader.VTable{
+        .stream = streamFn
     };
 };
 
@@ -88,14 +117,13 @@ var uart_logger: ?*std.Io.Writer = null;
 ///pub const microzig_options = .{
 ///    .logFn = hal.uart.log,
 ///};
-pub fn init_logger(uart: *UartWriter) void {
-    uart_logger = uart.writer();
+pub fn init_logger(writer: *std.Io.Writer) void {
+    uart_logger = writer;
     if (uart_logger) |logger| {
         logger.writeAll("\r\n================ STARTING NEW LOGGER ================\r\n") catch {};
     }
 }
 
-///Disables logging via the uart instance.
 pub fn deinit_logger() void {
     uart_logger = null;
 }

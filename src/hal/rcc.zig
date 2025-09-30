@@ -37,7 +37,7 @@ pub const RccPeripheral = enum {
     // --- APB2ENR ---
     SYSCFG,
     TIM1, TIM8, TIM15, TIM16, TIM17,
-    SPI1, USART1, SAI1, SAI2,
+    SPI1, USART1, SAI1, SAI2, DFSDM    
 };
 
 pub const ClockOutputs = struct {
@@ -290,6 +290,7 @@ fn set_clock(p: RccPeripheral, val: u1) void {
         .USART1  => rcc.APB2ENR.modify(.{ .USART1EN = val }),
         .SAI1    => rcc.APB2ENR.modify(.{ .SAI1EN = val }),
         .SAI2    => rcc.APB2ENR.modify(.{ .SAI2EN = val }),
+        .DFSDM    => rcc.APB2ENR.modify(.{ .DFSDMEN = val }),
     }
 }
 
