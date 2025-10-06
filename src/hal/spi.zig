@@ -62,29 +62,50 @@ pub const SPI = struct {
         // CR2
         self.spi.CR2.modify(.{
             .DS = 0b0111,     // 8‑bit
+            .FRXTH = 1,
         });
 
         self.spi.CR1.modify(.{ .SPE = 1 }); //Enable SPI
     }
 
     fn check_TX(self: *const SPI) bool {
-        return self.spi.SR.read().TXE != 0;
+        return self.spi.SR.read().TXE == 1;
     }
 
     fn check_RX(self: *const SPI) bool {
-        return self.spi.SR.read().RXNE != 0;
+        return self.spi.SR.read().RXNE == 1;
     }
 
     fn busy_wait(self: *const SPI) void {
         while (self.spi.SR.read().BSY != 0) {}
     }
 
-    //trasmite only procedure | RM008 page 721
+    pub fn stream_blocking(self: *const SPI, in: []const u8, out: []u8) void {
+        std.debug.assert(in.len == out.len);
+        const dr:  *volatile u8 = @ptrCast(&self.spi.DR.raw);
+        while (self.check_RX()) std.mem.doNotOptimizeAway(dr.*);
+
+        var buf_w = in;
+        var buf_r = out;
+
+        while (buf_r.len > 0) {
+            while (self.check_TX() and buf_w.len > 0) {
+                dr.* = buf_w[0];
+                buf_w = buf_w[1..];
+            }
+
+            while (self.check_RX() and buf_r.len > 0) {
+                buf_r[0] = dr.*;
+                buf_r = buf_r[1..];
+            }
+        }
+    }
+
     pub fn write_blocking(self: *const SPI, data: []const u8) void {
         for (data) |byte| {
+            while (!self.check_TX()) {}
             const dr:  *volatile u8 = @ptrCast(&self.spi.DR.raw);
             dr.* = byte;
-            while (!self.check_TX()) {}
         }
         self.busy_wait();
 
@@ -103,7 +124,7 @@ pub const SPI = struct {
 
             //wait for data to be received
             while (!(self.check_RX())) {}
-            byte.* = @intCast(self.spi.DR.raw & 0xFF);
+            byte.* = dr.*;
         }
         self.busy_wait();
 

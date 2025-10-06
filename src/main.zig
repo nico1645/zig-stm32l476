@@ -7,23 +7,25 @@ const power = @import("hal/power.zig");
 const gpio = @import("hal/gpio.zig");
 const pins = @import("hal/pins.zig");
 const spi = @import("hal/spi.zig");
-const adc_p = @import("hal/adc.zig");
+const adc = @import("hal/adc.zig");
 const snake = @import("snake.zig");
 const led_matrix = @import("led_matrix.zig");
 const umm = @import("umm_allocator.zig");
 const timer = @import("hal/timer.zig");
+const imu = @import("imu.zig");
 
 const GameMode = enum {
-    snake, poti
+    snake, poti, imu
 };
 
 var heap_buf: []u8 = @as([*]u8, @ptrFromInt(0x2000_0000))[0..4096];
 
-var spi2: ?spi.SPI = null;
+var imu_s: imu.IMU = undefined;
+var spi2: spi.SPI = undefined;
 var matrix: led_matrix.Led_Matrix = undefined;
 var latch: gpio.Pin = undefined;
 var game_mode: GameMode = .snake;
-const adc_s = adc_p.ADC.init();
+const adc_s = adc.ADC.init();
 
 var buf_r: [64]u8 = undefined;
 var buf_w: [0]u8 = undefined;
@@ -35,21 +37,26 @@ pub const microzig_options = microzig.Options{
 
 fn wait_and_poll_buttons(pin: anytype, ticks: usize) void {
     var k: usize = 0;
+    var swap_mode: bool = false;
     while (k < ticks) : (k += 1) {
-        if (pin.btn_l.read() == 0) {
-            snake.set_dir(-1, 0);
-        } else if (pin.btn_r.read() == 0) {
-            snake.set_dir(1, 0);
-        } else if (pin.btn_down.read() == 0) {
-            snake.set_dir(0, -1);
-        } else if (pin.btn_up.read() == 0) {
-            snake.set_dir(0, 1);
+        if (game_mode == .snake) {
+            if (pin.btn_l.read() == 0) {
+                snake.set_dir(-1, 0);
+            } else if (pin.btn_r.read() == 0) {
+                snake.set_dir(1, 0);
+            } else if (pin.btn_down.read() == 0) {
+                snake.set_dir(0, -1);
+            } else if (pin.btn_up.read() == 0) {
+                snake.set_dir(0, 1);
+            }
         }
 
-        if (pin.btn_enter.read() == 0) {
+        if (pin.btn_enter.read() == 0 and !swap_mode) {
+            swap_mode = true;
             switch (game_mode) {
                 .snake => game_mode = .poti,
-                .poti => game_mode = .snake
+                .poti => game_mode = .imu,
+                .imu => game_mode = .snake
             }
         }
 
@@ -58,9 +65,7 @@ fn wait_and_poll_buttons(pin: anytype, ticks: usize) void {
 }
 
 fn draw(data: *const [3]u8) void {
-    if (spi2) |*s| {
-        s.writer().writeAll(data) catch @panic("draw failed");
-    }
+    spi2.writer().writeAll(data) catch @panic("draw failed");
     timer.sleep_micros_busy(5);
     latch.write(1);
     timer.sleep_micros_busy(100);
@@ -82,6 +87,8 @@ fn snake_loop(pin: anytype) void {
         wait_and_poll_buttons(pin, 3000);
         if (switch_game_mode(.snake)) {
             std.log.info("Switching game mode...", .{});
+            matrix.clear();
+            matrix.draw();
             break;
         }
         if (!snake.tick()) {
@@ -90,6 +97,9 @@ fn snake_loop(pin: anytype) void {
                 matrix.clear();
                 while (true) {
                     if (switch_game_mode(.snake)) {
+                        std.log.info("Switching game mode...", .{});
+                        matrix.clear();
+                        matrix.draw();
                         break :outer;
                     }
                     matrix.toggle(.green);
@@ -101,6 +111,7 @@ fn snake_loop(pin: anytype) void {
                 matrix.clear();
                 while (true) {
                     if (switch_game_mode(.snake)) {
+                        std.log.info("Switching game mode...", .{});
                         break :outer;
                     }
                     matrix.toggle(.red);
@@ -150,10 +161,46 @@ fn poti_loop(pin: anytype) void {
     }
 }
 
+pub fn imu_loop(pin: anytype) void {
+    std.log.info("Starting IMU...", .{});
+    imu_s.write_register(@intCast(imu.IMURegister.if_cfg), 0b0000_0001);
+    imu_s.write_register(@intCast(imu.IMURegister.ctrl1), 0b0000_0111);
+    imu_s.write_register(@intCast(imu.IMURegister.ctrl2), 0b0000_0111);
+
+    timer.sleep_millis_busy(200);
+    while (true) {
+        if (switch_game_mode(.imu)) {
+            break;
+        }
+        const c1 = imu_s.read_register(imu.IMURegister.ctrl1);
+        const c2 = imu_s.read_register(imu.IMURegister.ctrl2);
+        std.log.info("ctrl1: {b}, ctrl2: {b}", .{c1, c2});
+        const status = imu_s.read_register(0x1E);
+        const outx_l_g = imu_s.read_register(0x22);
+        const temp_low: u16 = @intCast(imu_s.read_register(imu.IMURegister.out_temp_l));
+        const temp_high: u16 = @intCast(imu_s.read_register(imu.IMURegister.out_temp_h));
+        const temp_raw: i16 = @bitCast((temp_high << 8) | temp_low);
+        const raw_i32: i32 = @intCast(temp_raw);
+        const temp_centi: i32 = 25 * 100 + @divFloor((raw_i32 * 100), 256);
+        const temp_int: i32 = @divFloor(temp_centi, 100);
+        std.log.info("Temp: {d}.{d} °C", .{ temp_int, @mod(temp_centi, 100) });
+        const check: u8 = imu_s.read_register(0x0f);
+        std.log.info("Status reg: {b}, outx_l_g: {b}, temp: {}, should be 71: {x}", .{status, outx_l_g, temp_int, check});
+        wait_and_poll_buttons(pin, 8000);
+    }
+}
+
 pub fn main() !void {
     power.apply(.{
         .deepsleep_mode = .stop0,
         .low_power_mode = false
+    });
+    try rcc.setup_clock(.{
+        .msi_config = .{
+            .clock_range = .MHz_1, 
+            .range_register = .rcc_cr_reg 
+        },
+        .sys_clock_select = .msi
     });
     // Clocks for UART2
     rcc.enable_clock(.USART2);
@@ -169,7 +216,9 @@ pub fn main() !void {
             .PIN0 = .{ .mode = .input, .pull = .up, .name = "btn_l" },
             .PIN6 =  .{ .mode = .output, .name = "led_l" },
             .PIN11 =  .{ .mode = .output, .name = "latch" },
-            .PIN13 = .{ .mode = .alternate, .name = "sclk" }
+            .PIN12 =  .{ .mode = .output, .name = "cs" },
+            .PIN13 = .{ .mode = .alternate, .name = "sclk" },
+            .PIN14 = .{ .mode = .alternate, .name = "miso" }
         },
         .GPIOC = .{ 
             .PIN7 = .{ .mode = .output, .name = "led_r" },
@@ -186,14 +235,21 @@ pub fn main() !void {
     latch.write(0);
 
     pin.mosi.raw_pin().set_alternate(5);
+    pin.miso.raw_pin().set_alternate(5);
     pin.sclk.raw_pin().set_alternate(5);
 
     spi2 = spi.SPI.init(&.{});
-    spi2.?.apply(.{});
+    spi2.apply(.{});
+
+    imu_s = imu.IMU.init(&spi2, pin.cs.raw_pin());
+    pin.cs.write(0);
 
     // Setup the global logger
-    var uart_s = uart.Uart.init(&buf_w, &buf_r, 4_000_000, 115200);
+    const clock_config = rcc.get_current_clocks();
+    var uart_s = uart.Uart.init(&buf_w, &buf_r, clock_config.sys * 1000, 9600);
     uart.init_logger(uart_s.writer());
+
+    std.log.info("{}", .{ clock_config });
 
     timer.tim2_init();
 
@@ -204,18 +260,20 @@ pub fn main() !void {
     std.log.info("{any}", .{arr});
     allocator.free(arr);
 
-
     matrix = led_matrix.Led_Matrix.init(&draw);
+    matrix.clear();
+    matrix.draw();
 
     adc_s.enable(.{});
     adc_s.set_channel_sample_rate(9, .rate_7);
 
+
     while (true) {
         switch (game_mode) {
             .snake => snake_loop(pin),
-            .poti => poti_loop(pin)
+            .poti => poti_loop(pin),
+            .imu => imu_loop(pin),
         }
-        timer.sleep_millis_busy(100);
+        timer.sleep_millis_busy(300);
     }
-
 }
