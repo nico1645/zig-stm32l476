@@ -40,52 +40,217 @@ pub const RccPeripheral = enum {
     SPI1, USART1, SAI1, SAI2, DFSDM    
 };
 
+/// All the outputs are in kHz
 pub const ClockOutputs = struct {
-    SYS: u32 = 0,         // SYSCLK
-    USART2: u32 = 0,
-    RTC: u32 = 0,
+    sys: u32 = 0,         // SYSCLK
+    rtc: u32 = 0,
+};
+
+const LSIConfig = struct {
+
+};
+
+const LSEConfig = struct {
+
+};
+
+const HSIConfig = struct {
+};
+
+const HSEConfig = struct {
+};
+
+const PLLConfig = struct {
+};
+
+const SysClockSelect = enum(u2) {
+    msi, hsi16, hse, pll
+};
+
+const SYSClockConfig = struct {
+};
+
+const MSIClockRange = enum {
+    kHz_100, kHz_200, kHz_400, kHz_800, MHz_1, 
+    MHz_2, MHz_4, MHz_8, MHz_16, MHz_24, MHz_32, MHz_48,
+
+    pub fn get_khz_clock(self: @This()) u32 {
+        return switch (self) {
+            .kHz_100 => 100,
+            .kHz_200 => 200,
+            .kHz_400 => 400,
+            .kHz_800 => 800,
+            .MHz_1 => 1_000,
+            .MHz_2 => 2_000,
+            .MHz_4 => 4_000,
+            .MHz_8 => 8_000,
+            .MHz_16 => 16_000,
+            .MHz_24 => 24_000,
+            .MHz_32 => 32_000,
+            .MHz_48 => 48_000,
+        };
+    }
+};
+
+const MSIRangeRegister = enum(u1) {
+    rcc_csr_reg, rcc_cr_reg
+};
+
+const MSIConfig = struct {
+    clock_range: MSIClockRange = .MHz_4,
+    range_register: MSIRangeRegister = .rcc_csr_reg,
+    enabled: bool = true,
+};
+
+const Prescaler = enum(u32) {
+    div_1,
+    div_2,
+    div_4,
+    div_8,
+    div_16,
+    div_32,
+    div_64,
+    div_128,
+    div_256,
+    div_512,
+
+    pub fn get_div(self: @This()) u32 {
+        return switch (self) {
+            .div_1 => 1,
+            .div_2 => 2,
+            .div_4 => 4,
+            .div_8 => 8,
+            .div_16 => 16,
+            .div_32 => 32,
+            .div_64 => 64,
+            .div_128 => 128,
+            .div_256 => 256,
+            .div_512 => 512,
+        };
+    }
+};
+
+
+const AHBPrescaler = enum (u4) {
+    div_1 = 0b0000, 
+    div_2 = 0b1000, 
+    div_4 = 0b1001, 
+    div_8 = 0b1010, 
+    div_16 = 0b1011, 
+    div_64 = 0b1100, 
+    div_128 = 0b1101, 
+    div_256 = 0b1110, 
+    div_512 = 0b1111,
+
+    pub fn get_prescaler(self: @This()) Prescaler {
+        return switch (self) {
+            .div_1 => .div_1,
+            .div_2 => .div_2,
+            .div_4 => .div_4,
+            .div_8 => .div_8,
+            .div_16 => .div_16,
+            .div_64 => .div_64,
+            .div_128 => .div_128,
+            .div_256 => .div_256,
+            .div_512 => .div_512,
+        };
+    }
+};
+
+const ABPPrescaler = enum(u3) {
+    div_1 = 0b000,
+    div_2 = 0b100,
+    div_4 = 0b101,
+    div_8 = 0b110,
+    div_16 = 0b111,
+
+    pub fn get_prescaler(self: @This()) Prescaler {
+        return switch (self) {
+            .div_1 => .div_1,
+            .div_2 => .div_2,
+            .div_4 => .div_4,
+            .div_8 => .div_8,
+            .div_16 => .div_16,
+        };
+    }
+};
+
+const StopWakeUpClock = enum(u1) {
+    msi,
+    hsi16
+};
+
+const MicrocontrollerPrescaler = enum(u3) {
+    div_1, div_2, div_4, div_8, div_16
+};
+
+const MicrocontrollerClockOutput = enum(u3) {
+    disabled, sys_clk, msi, hsi16, hse, pll, lsi, lse
+};
+
+const ClockConfig = struct {
+    sys_clock_select: SysClockSelect = .msi,
+    ///Caution: Depending on device voltage software must set
+    ///this bits correctly, s. t. maximum allowed frequency is not exceeded
+    ahb_prescaler: AHBPrescaler = .div_1,
+    abp1_prescaler: ABPPrescaler = .div_1,
+    abp2_prescaler: ABPPrescaler = .div_1,
+    /// System clock to use when exiting Stop mode
+    stop_wake_up_clock: StopWakeUpClock = .msi,
+    microcontroller_clock_output: MicrocontrollerClockOutput = .sys_clk,
+    microcontrolloer_output_prescaler: MicrocontrollerPrescaler = .div_1,
+    msi_config: ?MSIConfig = .{},
 };
 
 var current_clocks: ClockOutputs = validate_clocks(.{});
 
+pub fn get_system_clock_src() SysClockSelect {
+    return @enumFromInt(rcc.CFGR.read().SWS);
+}
+
+fn get_effective_clock_rate(base_clock_khz: u32, prescaler: Prescaler) u32 {
+    return base_clock_khz >> (prescaler + 1);
+}
+
 /// Main entry point
-pub fn apply_clock(comptime cfg: ClockTree.Config) ClockInitError!void {
+pub fn setup_clock(comptime cfg: ClockConfig) ClockInitError!void {
     const clks = comptime validate_clocks(cfg);
 
     // Flash latency
-    set_flash(clks.SYS);
+    set_flash(clks.sys);
 
     // Ensure safe defaults
     secure_enable();
 
     // Oscillators
-    if (cfg.HSICalibrationValue) |v| config_hsi(v);
-    if (cfg.MSIRC) |_| config_msi(cfg);
-    try config_hse(cfg);
-    try config_lse(cfg);
+    //if (cfg.HSICalibrationValue) |v| config_hsi(v);
+    if (cfg.msi_config) |msi_config| config_msi(msi_config);
+    //try config_hse(cfg);
+    //try config_lse(cfg);
 
     // PLL
-    try config_pll(cfg);
+    //try config_pll(cfg);
 
     // Prescalers + peripheral mux
-    config_prescalers(cfg);
-    config_peripherals(cfg);
+    //config_prescalers(cfg);
+    //config_peripherals(cfg);
 
     // Sysclk switch
-    try config_system_clock(cfg);
+    //try config_system_clock(cfg);
 
     // RTC
-    try config_rtc(cfg);
+    //config_rtc(cfg);
 
     current_clocks = clks;
 }
 
-fn validate_clocks(comptime cfg: ClockTree.Config) ClockOutputs {
-    const t = ClockTree.ClockTree.init_comptime(cfg);
+fn validate_clocks(comptime cfg: ClockConfig) ClockOutputs {
     return .{
-        .SYS = @intFromFloat(t.SysCLKOutput.get_comptime()),
-        .USART2 = @intFromFloat(t.USART2output.get_comptime()),
-        .RTC = @intFromFloat(t.RTCOutput.get_comptime())
+        .sys = switch (cfg.sys_clock_select) {
+                   .msi => (cfg.msi_config orelse .{}).clock_range.get_khz_clock(),
+                   else => @panic("not implemented")
+               },
+        .rtc = 0
     };
 }
 
@@ -126,16 +291,20 @@ fn config_hsi(value: u32) void {
     rcc.ICSCR.modify(.{ .HSITRIM = @truncate(value) });
 }
 
-fn config_msi(cfg: ClockTree.Config) void {
-    rcc.CR.modify(.{ .MSION = 1 });
-    while (rcc.CR.read().MSIRDY == 0) {
-        asm volatile ("" ::: .{ .memory = true });
+fn config_msi(cfg: MSIConfig) void {
+    rcc.CR.modify(.{ .MSIRGSEL = @intFromEnum(cfg.range_register) });
+    if (cfg.enabled) {
+        rcc.CR.modify(.{ .MSION = 1 });
+        while (rcc.CR.read().MSIRDY == 0) {
+            asm volatile ("" ::: .{ .memory = true });
+        }
+    } else {
+        rcc.CR.modify(.{ .MSION = 0 });
     }
-    if (cfg.MSIRC) |range| {
-        rcc.CR.modify(.{ .MSIRANGE = @intFromEnum(range) });
-    }
-    if (cfg.MSIAutoCalibration == .ENABLED) {
-        rcc.CR.modify(.{ .MSIPLLEN = 1 });
+    if (cfg.range_register == .rcc_cr_reg) {
+        rcc.CR.modify(.{ .MSIRANGE = @intFromEnum(cfg.clock_range) });
+    } else {
+        rcc.CSR.modify(.{ .MSISRANGE = @intFromEnum(cfg.clock_range) });
     }
 }
 
@@ -183,11 +352,11 @@ fn config_pll(cfg: ClockTree.Config) ClockInitError!void {
     }
 }
 
-fn config_prescalers(cfg: ClockTree.Config) void {
+fn config_prescalers(cfg: ClockConfig) void {
     var cfgr = rcc.CFGR.read();
-    if (cfg.AHBPrescaler) |h| cfgr.HPRE = @intFromEnum(h);
-    if (cfg.APB1Prescaler) |p| cfgr.PPRE1 = @intFromEnum(p);
-    if (cfg.APB2Prescaler) |p| cfgr.PPRE2 = @intFromEnum(p);
+    cfgr.HPRE = @intFromEnum(cfg.ahb_prescaler);
+    cfgr.PPRE1 = @intFromEnum(cfg.abp1_prescaler);
+    cfgr.PPRE2 = @intFromEnum(cfg.abp2_prescaler);
     rcc.CFGR.write(cfgr);
 }
 
@@ -209,12 +378,15 @@ fn config_peripherals(cfg: ClockTree.Config) void {
     rcc.CCIPR.write(ccipr);
 }
 
-fn config_system_clock(cfg: ClockTree.Config) ClockInitError!void {
-    if (cfg.SysClkSource) |src| {
-        rcc.CFGR.modify(.{ .SW = @intFromEnum(src) });
-        while (rcc.CFGR.read().SWS != @intFromEnum(src)) {
-            asm volatile ("" ::: .{ .memory = true });
-        }
+fn config_system_clock(cfg: ClockConfig) ClockInitError!void {
+    rcc.CFGR.modify(.{ 
+        .SW = @intFromEnum(cfg.sys_clock_select),
+        .STOPWUCK = @intFromEnum(cfg.stop_wake_up_clock),
+        .MCOSEL = @intFromEnum(cfg.microcontroller_clock_output),
+        .MCOPRE = @intFromEnum(cfg.microcontrolloer_output_prescaler)
+    });
+    while (rcc.CFGR.read().SWS != @intFromEnum(cfg.sys_clock_select)) {
+        asm volatile ("" ::: .{ .memory = true });
     }
 }
 

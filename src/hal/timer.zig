@@ -3,10 +3,10 @@ const microzig = @import("microzig");
 const regs = microzig.chip.peripherals;
 const rcc = @import("rcc.zig");
 
+/// Careful if sys clock is less than 1MHz timer is incorrect
 pub fn tim2_init() void {
     rcc.enable_clock(.TIM2);
-    // Default MSI Clock sysclock 4MHz
-    const clock_rate_MHz = rcc.get_current_clocks().SYS / 1000;
+    const clock_rate_MHz = rcc.get_current_clocks().sys / 1000;
     std.debug.assert(clock_rate_MHz > 0);
 
     // 4 MHz / (3+1) = 1 MHz
