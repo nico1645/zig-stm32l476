@@ -163,9 +163,7 @@ fn poti_loop(pin: anytype) void {
 
 pub fn imu_loop(pin: anytype) void {
     std.log.info("Starting IMU...", .{});
-    imu_s.write_register(@intCast(imu.IMURegister.if_cfg), 0b0000_0001);
-    imu_s.write_register(@intCast(imu.IMURegister.ctrl1), 0b0000_0111);
-    imu_s.write_register(@intCast(imu.IMURegister.ctrl2), 0b0000_0111);
+    imu_s.setup_imu();
 
     timer.sleep_millis_busy(200);
     while (true) {
@@ -178,16 +176,31 @@ pub fn imu_loop(pin: anytype) void {
         const status = imu_s.read_register(0x1E);
         const outx_l_g = imu_s.read_register(0x22);
         const temp_low: u16 = @intCast(imu_s.read_register(imu.IMURegister.out_temp_l));
+        const in1 = imu_s.read_sensor_value(.temp);
+        const in2 = imu_s.read_sensor_value(.x_gyro);
+        const in3 = imu_s.read_sensor_value(.x_accel);
+        std.log.info("temp: {}, gyro x: {}, accel x: {}", .{in1, in2, in3});
         const temp_high: u16 = @intCast(imu_s.read_register(imu.IMURegister.out_temp_h));
         const temp_raw: i16 = @bitCast((temp_high << 8) | temp_low);
-        const raw_i32: i32 = @intCast(temp_raw);
-        const temp_centi: i32 = 25 * 100 + @divFloor((raw_i32 * 100), 256);
-        const temp_int: i32 = @divFloor(temp_centi, 100);
-        std.log.info("Temp: {d}.{d} °C", .{ temp_int, @mod(temp_centi, 100) });
+        const temp: f32 = @floatFromInt(temp_raw);
+        //const temp: f32 = 25.0 + @as(f32, @floatFromInt(temp_raw)) / 256.0;
         const check: u8 = imu_s.read_register(0x0f);
-        std.log.info("Status reg: {b}, outx_l_g: {b}, temp: {}, should be 71: {x}", .{status, outx_l_g, temp_int, check});
+        std.log.info("Status reg: {b}, outx_l_g: {b}, temp: {} °C, should be 71: {x}", .{status, outx_l_g, 25.0 + temp / 255.0, check});
         wait_and_poll_buttons(pin, 8000);
     }
+}
+
+const SCB_CPACR: *volatile u32 = @ptrFromInt(0xE000_ED88);
+const FPU_FPCCR: *volatile u32 = @ptrFromInt(0xE000_EF34);
+
+pub fn fpu_enable() void {
+    // Set CP10 and CP11 to Full Access (0b11)
+    // Bits: CP10 = [21:20], CP11 = [23:22]
+    SCB_CPACR.* = SCB_CPACR.* | (0b11 << 20) | (0b11 << 22);
+
+    // Optional: enable automatic and lazy FP context save (good if ISRs may use FP)
+    // FPCCR bits: ASPEN (31) = 1, LSPEN (30) = 1
+    FPU_FPCCR.* = FPU_FPCCR.* | (1 << 31) | (1 << 30);
 }
 
 pub fn main() !void {
@@ -202,6 +215,9 @@ pub fn main() !void {
         },
         .sys_clock_select = .msi
     });
+    fpu_enable();
+    for (1..800) |_| asm volatile ("nop");
+
     // Clocks for UART2
     rcc.enable_clock(.USART2);
     rcc.enable_clock(.SPI2);
@@ -267,6 +283,9 @@ pub fn main() !void {
     adc_s.enable(.{});
     adc_s.set_channel_sample_rate(9, .rate_7);
 
+    const t: u16 = adc_s.read_single_channel(9) catch @panic("alsd");
+    const tt: f32 = @floatFromInt(t);
+    std.log.info("kjasd: {}", .{tt * 34.89});
 
     while (true) {
         switch (game_mode) {

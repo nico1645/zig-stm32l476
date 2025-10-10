@@ -110,7 +110,15 @@ pub const IMURegister = extern struct {
     pub const fifo_data_out_byte_5: u8 = 0x7E;
 };
 
-pub const regs: IMURegister = .{};
+const SensorDataValue = enum(u8) {
+    x_accel = IMURegister.outx_l_a,
+    y_accel = IMURegister.outy_l_a,
+    z_accel = IMURegister.outz_l_a,
+    x_gyro = IMURegister.outx_l_g,
+    y_gyro = IMURegister.outy_l_g,
+    z_gyro = IMURegister.outz_l_g,
+    temp = IMURegister.out_temp_l,
+};
 
 pub const IMU = struct {
     cs: gpio.Pin,
@@ -121,6 +129,25 @@ pub const IMU = struct {
             .cs = cs,
             .spi = spi2
         };
+    }
+
+    pub fn setup_imu(self: @This()) void {
+        self.write_register(@intCast(IMURegister.if_cfg), 0b0000_0001);
+        self.write_register(@intCast(IMURegister.ctrl1), 0b0000_0111);
+        self.write_register(@intCast(IMURegister.ctrl2), 0b0000_0111);
+    }
+
+    pub fn read_sensor_value(self: @This(), sensor_type_value: SensorDataValue) i16 {
+        const byte: u8 = @intFromEnum(sensor_type_value) | (1 << 7);
+        var buf: [3]u8 = .{byte, 0x00, 0x00};
+
+        self.cs.write(0);
+        self.spi.stream_blocking(&buf, &buf);
+        self.cs.write(1);
+        const low_byte: u16 = @intCast(buf[1]);
+        const high_byte: u16 = @intCast(buf[2]);
+
+        return @bitCast(high_byte << 8 | low_byte);
     }
 
     pub fn read_register(self: @This(), address: u7) u8 {
